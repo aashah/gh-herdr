@@ -114,18 +114,25 @@ cmd_up() {
 
   # Pre-trust the folder so copilot doesn't stop on the trust prompt.
   gh cs ssh -c "$cs" -- -T "python3 - '$folder'" >/dev/null 2>&1 <<'PY' || log "couldn't pre-trust folder; copilot will ask"
-import json, os, sys
+import json, os, sys, tempfile
 path = os.path.expanduser("~/.copilot/config.json")
-header, body = [], "{}"
+header, body, mode = [], "{}", 0o600
 if os.path.exists(path):
     lines = open(path).read().splitlines()
     header = [l for l in lines if l.lstrip().startswith("//")]
     body = "\n".join(l for l in lines if not l.lstrip().startswith("//")) or "{}"
+    mode = os.stat(path).st_mode & 0o777
 cfg = json.loads(body)
 if sys.argv[1] not in cfg.setdefault("trustedFolders", []):
     cfg["trustedFolders"].append(sys.argv[1])
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "w").write("\n".join(header + [json.dumps(cfg, indent=2)]) + "\n")
+    # Copilot agents already running here read and write this file too:
+    # replace it in one step so none of them sees it half-written.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config.json.")
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(header + [json.dumps(cfg, indent=2)]) + "\n")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
 PY
 
   local via="gh cs ssh -c $cs -- -T" current
