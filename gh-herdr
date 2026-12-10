@@ -8,7 +8,7 @@ usage() {
 Usage:
   gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [-- copilot args...]
   gh herdr ls
-  gh herdr rm <name>
+  gh herdr rm <name> [--force]
 
 Reuses the codespace named "herdr-<name>" if it exists, otherwise creates it.
 Each run opens a new Copilot space on it; extra args after -- go to copilot
@@ -22,8 +22,18 @@ EOF
 die() { echo "gh herdr: $*" >&2; exit 1; }
 log() { echo "→ $*" >&2; }
 
+# The name ends up in a display name (48 chars max), a machine name and a jq filter.
+check_name() {
+  [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,41}$ ]] || die "name must be lowercase letters, digits and dashes, up to 42 chars"
+}
+
 codespace_for() {
-  gh cs list --json name,displayName -q ".[] | select(.displayName == \"herdr-$1\") | .name" | head -1
+  local found
+  # Callers run this inside $(...), where set -e is off: fail explicitly so a
+  # failed lookup can't read as "no codespace".
+  found=$(gh cs list --json name,displayName --jq ".[] | select(.displayName == \"herdr-$1\") | .name") || return
+  [ "$(grep -c . <<<"$found")" -le 1 ] || die "several codespaces are named herdr-$1: $(tr '\n' ' ' <<<"$found")"
+  echo "$found"
 }
 
 machine_target() {
@@ -40,20 +50,28 @@ cmd_ls() {
 }
 
 cmd_rm() {
-  local name=${1:?usage: gh herdr rm <name>} cs
+  local name=${1:?usage: gh herdr rm <name> [--force]} force=() cs
+  [ "${2:-}" = --force ] && force=(--force)
+  check_name "$name"
   cs=$(codespace_for "$name")
+  if [ -n "$cs" ]; then
+    log "deleting codespace $cs"
+    # Without --force, gh refuses when the codespace has unsaved or unpushed work.
+    # No stdin: in a terminal gh would ask instead, and a "y" would skip this guard.
+    gh cs delete -c "$cs" ${force[@]+"${force[@]}"} </dev/null ||
+      die "kept $cs. Push your work, or re-run with --force to discard it."
+  fi
   if [ -n "$(machine_target "cs-$name")" ]; then
     log "removing herdr machine cs-$name"
     hc machine rm "cs-$name" >/dev/null
   fi
   [ -n "$cs" ] || die "no codespace named herdr-$name"
-  log "deleting codespace $cs"
-  gh cs delete -c "$cs" --force
 }
 
 cmd_up() {
   local name=dotcom repo=github/github branch=master machine=xLargePremiumLinux256gb devcontainer="" prompt=""
   while [ $# -gt 0 ]; do
+    case $1 in -n|-R|-b|-m|-d|-p) [ $# -ge 2 ] || die "$1 needs a value" ;; esac
     case $1 in
       -n) name=$2; shift 2 ;;
       -R) repo=$2; shift 2 ;;
@@ -67,6 +85,7 @@ cmd_up() {
     esac
   done
   [ -z "$devcontainer" ] && [ "$repo" = github/github ] && devcontainer=.devcontainer/devcontainer.json
+  check_name "$name"
 
   local folder="/workspaces/${repo#*/}" hmachine="cs-$name" cs
   cs=$(codespace_for "$name")
@@ -76,9 +95,10 @@ cmd_up() {
     [ -n "$devcontainer" ] && args+=(--devcontainer-path "$devcontainer")
     local out
     out=$(gh cs create "${args[@]}" 2>&1) || die "$out"
-    cs=$(tail -1 <<<"$out")
-    # gh exits 0 and prints instructions when extra permissions need approval.
-    [[ $cs =~ ^herdr- ]] || die "$out"$'\n\nRe-run once you have authorized.'
+    # gh prints notices alongside the name, and exits 0 with instructions when
+    # extra permissions need approval, so look the codespace up instead.
+    cs=$(codespace_for "$name")
+    [ -n "$cs" ] || die "$out"$'\n\nRe-run once you have authorized.'
   else
     log "reusing codespace $cs"
   fi
@@ -94,18 +114,26 @@ cmd_up() {
 
   # Pre-trust the folder so copilot doesn't stop on the trust prompt.
   gh cs ssh -c "$cs" -- -T "python3 - '$folder'" >/dev/null 2>&1 <<'PY' || log "couldn't pre-trust folder; copilot will ask"
-import json, os, sys
-path = os.path.expanduser("~/.copilot/config.json")
-header, body = [], "{}"
+import json, os, sys, tempfile
+# Resolve symlinks (e.g. dotfiles) so the rename replaces the target, not the link.
+path = os.path.realpath(os.path.expanduser("~/.copilot/config.json"))
+header, body, mode = [], "{}", 0o600
 if os.path.exists(path):
     lines = open(path).read().splitlines()
     header = [l for l in lines if l.lstrip().startswith("//")]
     body = "\n".join(l for l in lines if not l.lstrip().startswith("//")) or "{}"
+    mode = os.stat(path).st_mode & 0o777
 cfg = json.loads(body)
 if sys.argv[1] not in cfg.setdefault("trustedFolders", []):
     cfg["trustedFolders"].append(sys.argv[1])
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "w").write("\n".join(header + [json.dumps(cfg, indent=2)]) + "\n")
+    # Copilot agents already running here read and write this file too:
+    # replace it in one step so none of them sees it half-written.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config.json.")
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(header + [json.dumps(cfg, indent=2)]) + "\n")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
 PY
 
   local via="gh cs ssh -c $cs -- -T" current
