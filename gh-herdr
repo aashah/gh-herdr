@@ -6,7 +6,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [-- copilot args...]
+  gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [--no-sync] [-- copilot args...]
   gh herdr ls
   gh herdr rm <name> [--force]
 
@@ -14,10 +14,17 @@ Reuses the codespace named "herdr-<name>" if it exists, otherwise creates it.
 Each run opens a new Copilot space on it; extra args after -- go to copilot
 (e.g. -- --allow-all-tools).
 
+Copies your Copilot instructions, skills, prompts, agents and a few settings
+to the codespace on each run; --no-sync skips that.
+
 Defaults: -n dotcom -R github/github -b master -m xLargePremiumLinux256gb
           -d .devcontainer/devcontainer.json (github/github only)
 EOF
 }
+
+# What sync copies from ~/.copilot, and which settings.json keys it merges.
+SYNC_PATHS=(copilot-instructions.md instructions skills prompts agents)
+SYNC_SETTINGS='["subagents", "remoteExport"]'
 
 die() { echo "gh herdr: $*" >&2; exit 1; }
 log() { echo "→ $*" >&2; }
@@ -42,6 +49,57 @@ import json, sys
 for m in json.load(sys.stdin)["machines"]:
     if m["name"] == sys.argv[1]:
         print(m["target"], m["state"])' "$1"
+}
+
+# Copy local Copilot config into ~/.copilot on the codespace. Overwrites
+# those files there, but never writes through a symlink (e.g. dotfiles) and
+# never deletes anything.
+sync_config() {
+  local cs=$1 src=${COPILOT_HOME:-$HOME/.copilot} links p picked paths=()
+  links=$(gh cs ssh -c "$cs" -- -T '[ -L ~/.copilot ] && echo .; mkdir -p ~/.copilot && cd ~/.copilot &&
+    for p in '"${SYNC_PATHS[*]}"' settings.json; do [ -L "$p" ] && echo "$p"; done; true') || return 1
+  if grep -qxF . <<<"$links"; then log "~/.copilot is a symlink on the codespace; not syncing"; return; fi
+  for p in "${SYNC_PATHS[@]}"; do
+    [ -e "$src/$p" ] || continue
+    if grep -qx "$p" <<<"$links"; then log "skipping $p: a symlink on the codespace"; continue; fi
+    paths+=("$p")
+  done
+  if [ ${#paths[@]} -gt 0 ]; then
+    # -h copies what symlinks point at: local link targets mean nothing there.
+    COPYFILE_DISABLE=1 tar -h --no-xattrs --exclude .DS_Store -C "$src" -cf - "${paths[@]}" |
+      gh cs ssh -c "$cs" -- -T 'tar -C ~/.copilot -xf -' || return 1
+    log "synced ${paths[*]}"
+  fi
+
+  grep -qx settings.json <<<"$links" && { log "skipping settings.json: a symlink on the codespace"; return; }
+  picked=$(python3 - "$src/settings.json" "$SYNC_SETTINGS" <<'PY'
+import base64, json, os, sys
+path, keys = sys.argv[1], json.loads(sys.argv[2])
+cfg = json.load(open(path)) if os.path.exists(path) else {}
+picked = {k: cfg[k] for k in keys if k in cfg}
+print(base64.b64encode(json.dumps(picked).encode()).decode() if picked else "")
+PY
+) || return 1
+  [ -n "$picked" ] || return 0
+  gh cs ssh -c "$cs" -- -T "python3 - $picked" <<'PY' || return 1
+import base64, json, os, sys, tempfile
+new = json.loads(base64.b64decode(sys.argv[1]))
+path = os.path.expanduser("~/.copilot/settings.json")
+cur, mode = {}, 0o600
+if os.path.exists(path):
+    text = open(path).read()  # unreadable or invalid: fail and leave it alone
+    cur = json.loads(text) if text.strip() else {}
+    mode = os.stat(path).st_mode & 0o777
+if all(cur.get(k) == v for k, v in new.items()):
+    sys.exit()
+cur.update(new)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".settings.json.")
+with os.fdopen(fd, "w") as f:
+    f.write(json.dumps(cur, indent=2) + "\n")
+os.chmod(tmp, mode)
+os.replace(tmp, path)
+PY
+  log "merged $(python3 -c 'import base64,json,sys; print(", ".join(json.loads(base64.b64decode(sys.argv[1]))))' "$picked") into settings.json"
 }
 
 cmd_ls() {
@@ -69,7 +127,7 @@ cmd_rm() {
 }
 
 cmd_up() {
-  local name=dotcom repo=github/github branch=master machine=xLargePremiumLinux256gb devcontainer="" prompt=""
+  local name=dotcom repo=github/github branch=master machine=xLargePremiumLinux256gb devcontainer="" prompt="" sync=1
   while [ $# -gt 0 ]; do
     case $1 in -n|-R|-b|-m|-d|-p) [ $# -ge 2 ] || die "$1 needs a value" ;; esac
     case $1 in
@@ -79,6 +137,7 @@ cmd_up() {
       -m) machine=$2; shift 2 ;;
       -d) devcontainer=$2; shift 2 ;;
       -p) prompt=$2; shift 2 ;;
+      --no-sync) sync=""; shift ;;
       -h|--help) usage; exit 0 ;;
       --) shift; break ;;
       *) usage >&2; exit 2 ;;
@@ -111,6 +170,10 @@ cmd_up() {
     [ "$i" = 60 ] && die "ssh to $cs never came up"
     sleep 10
   done
+
+  if [ -n "$sync" ]; then
+    sync_config "$cs" || log "couldn't sync Copilot config; continuing without it"
+  fi
 
   # Pre-trust the folder so copilot doesn't stop on the trust prompt.
   gh cs ssh -c "$cs" -- -T "python3 - '$folder'" >/dev/null 2>&1 <<'PY' || log "couldn't pre-trust folder; copilot will ask"
