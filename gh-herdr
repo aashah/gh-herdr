@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Start (or reuse) a Codespace, register it as a herdr machine, and open a
+# Copilot agent space on it. gh extension: `gh herdr`.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [-- copilot args...]
+  gh herdr ls
+  gh herdr rm <name>
+
+Reuses the codespace named "herdr-<name>" if it exists, otherwise creates it.
+Each run opens a new Copilot space on it; extra args after -- go to copilot
+(e.g. -- --allow-all-tools).
+
+Defaults: -n dotcom -R github/github -b master -m xLargePremiumLinux256gb
+          -d .devcontainer/devcontainer.json (github/github only)
+EOF
+}
+
+die() { echo "gh herdr: $*" >&2; exit 1; }
+log() { echo "→ $*" >&2; }
+
+codespace_for() {
+  gh cs list --json name,displayName -q ".[] | select(.displayName == \"herdr-$1\") | .name" | head -1
+}
+
+machine_target() {
+  hc machine ls --json | python3 -c '
+import json, sys
+for m in json.load(sys.stdin)["machines"]:
+    if m["name"] == sys.argv[1]:
+        print(m["target"], m["state"])' "$1"
+}
+
+cmd_ls() {
+  gh cs list --json name,displayName,state,gitStatus \
+    -q '.[] | select(.displayName | startswith("herdr-")) | "\(.displayName | ltrimstr("herdr-"))\t\(.state)\t\(.gitStatus.ref)\t\(.name)"'
+}
+
+cmd_rm() {
+  local name=${1:?usage: gh herdr rm <name>} cs
+  cs=$(codespace_for "$name")
+  if [ -n "$(machine_target "cs-$name")" ]; then
+    log "removing herdr machine cs-$name"
+    hc machine rm "cs-$name" >/dev/null
+  fi
+  [ -n "$cs" ] || die "no codespace named herdr-$name"
+  log "deleting codespace $cs"
+  gh cs delete -c "$cs" --force
+}
+
+cmd_up() {
+  local name=dotcom repo=github/github branch=master machine=xLargePremiumLinux256gb devcontainer="" prompt=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -n) name=$2; shift 2 ;;
+      -R) repo=$2; shift 2 ;;
+      -b) branch=$2; shift 2 ;;
+      -m) machine=$2; shift 2 ;;
+      -d) devcontainer=$2; shift 2 ;;
+      -p) prompt=$2; shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; break ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+  [ -z "$devcontainer" ] && [ "$repo" = github/github ] && devcontainer=.devcontainer/devcontainer.json
+
+  local folder="/workspaces/${repo#*/}" hmachine="cs-$name" cs
+  cs=$(codespace_for "$name")
+  if [ -z "$cs" ]; then
+    log "creating codespace herdr-$name ($repo@$branch, $machine)"
+    local args=(-R "$repo" -b "$branch" -m "$machine" --display-name "herdr-$name")
+    [ -n "$devcontainer" ] && args+=(--devcontainer-path "$devcontainer")
+    local out
+    out=$(gh cs create "${args[@]}" 2>&1) || die "$out"
+    cs=$(tail -1 <<<"$out")
+    # gh exits 0 and prints instructions when extra permissions need approval.
+    [[ $cs =~ ^herdr- ]] || die "$out"$'\n\nRe-run once you have authorized.'
+  else
+    log "reusing codespace $cs"
+  fi
+
+  # SSH starts a stopped codespace; retry until post-create lets us in.
+  log "waiting for ssh"
+  local i
+  for i in $(seq 1 60); do
+    gh cs ssh -c "$cs" -- -T true >/dev/null 2>&1 && break
+    [ "$i" = 60 ] && die "ssh to $cs never came up"
+    sleep 10
+  done
+
+  # Pre-trust the folder so copilot doesn't stop on the trust prompt.
+  gh cs ssh -c "$cs" -- -T "python3 - '$folder'" >/dev/null 2>&1 <<'PY' || log "couldn't pre-trust folder; copilot will ask"
+import json, os, sys
+path = os.path.expanduser("~/.copilot/config.json")
+header, body = [], "{}"
+if os.path.exists(path):
+    lines = open(path).read().splitlines()
+    header = [l for l in lines if l.lstrip().startswith("//")]
+    body = "\n".join(l for l in lines if not l.lstrip().startswith("//")) or "{}"
+cfg = json.loads(body)
+if sys.argv[1] not in cfg.setdefault("trustedFolders", []):
+    cfg["trustedFolders"].append(sys.argv[1])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write("\n".join(header + [json.dumps(cfg, indent=2)]) + "\n")
+PY
+
+  local via="gh cs ssh -c $cs -- -T" current
+  current=$(machine_target "$hmachine")
+  if [ -n "$current" ] && [ "${current% *}" != "$via" ]; then
+    log "codespace changed; re-registering $hmachine"
+    hc machine rm "$hmachine" >/dev/null
+    current=""
+  fi
+  if [ -z "$current" ]; then
+    log "registering herdr machine $hmachine"
+    hc machine add --name "$hmachine" --via "$via" --install >/dev/null
+  fi
+  for i in $(seq 1 30); do
+    [ "$(machine_target "$hmachine" | awk '{print $NF}')" = connected ] && break
+    [ "$i" = 30 ] && die "herdr couldn't connect to $hmachine"
+    sleep 2
+  done
+
+  local argv
+  argv=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' copilot "$@" ${prompt:+-i "$prompt"})
+  log "opening copilot in $folder"
+  # A freshly registered machine can report connected before it accepts spaces.
+  local out terminal
+  for i in $(seq 1 10); do
+    out=$(herdr-app do space.new --machine "$hmachine" --name "$name" --folder "$folder" --argv "$argv" 2>&1) || true
+    terminal=$(python3 -c 'import json, sys; print(json.load(sys.stdin).get("terminal", ""))' <<<"$out" 2>/dev/null) || true
+    [ -n "$terminal" ] && { echo "$terminal"; return; }
+    sleep 3
+  done
+  die "couldn't open a space on $hmachine: $out"
+}
+
+case ${1:-} in
+  ls) shift; cmd_ls "$@" ;;
+  rm) shift; cmd_rm "$@" ;;
+  *) cmd_up "$@" ;;
+esac

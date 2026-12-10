@@ -1,0 +1,87 @@
+# gh herdr: Copilot agents in Codespaces, run from Herdr
+
+One command. Get a Codespace with Copilot running in it, shown in
+[Herdr](https://herdr.dev) like a local agent.
+
+```bash
+gh herdr -n flags -b my-branch -p "look at PR #123"
+```
+
+What it does:
+
+1. Find Codespace `herdr-<name>`. Make it if missing.
+2. Wait for SSH. SSH also wakes a stopped Codespace.
+3. Trust the repo folder in Copilot on the Codespace. No trust prompt.
+4. Add the Codespace to Herdr as machine `cs-<name>`. Skip if there.
+5. Open a new Herdr space there running `copilot`.
+6. Print the agent address, e.g. `cs-flags/t1`.
+
+New Codespace: ~3-4 min. Reused one: ~10 sec.
+
+## Need
+
+- `gh`, logged in, with Codespaces access.
+- Herdr app running. `hc` and `herdr-app` on `PATH`.
+- `python3` locally and in the Codespace image.
+
+## Install
+
+```bash
+gh extension install aashah/gh-herdr
+gh extension upgrade herdr  # later, for updates
+```
+
+Repo is private. Need read access.
+
+## Use
+
+```bash
+gh herdr                                # default Codespace
+gh herdr -n flags -b my-branch          # Codespace "flags" on a branch
+gh herdr -n flags -p "look at PR #123"  # reuse it, new agent with a first prompt
+gh herdr -R owner/repo -n other         # other repo
+gh herdr -n flags -- --allow-all-tools  # args after -- go to copilot
+gh herdr ls                             # list herdr Codespaces
+gh herdr rm flags                       # drop from Herdr, delete Codespace
+```
+
+Each run opens one more agent. Many agents can share one Codespace.
+
+Defaults are `github/github`, `master`, `xLargePremiumLinux256gb`.
+Pass `-R`, `-b`, `-m`, `-d` to change. Or fork and edit top of
+`cmd_up`.
+
+## Drive an agent from elsewhere
+
+Any terminal or agent on your machine can talk to it with `hc`:
+
+```bash
+hc send cs-flags/t1 "run the tests"  # type prompt, press enter
+hc wait cs-flags/t1                  # wait till done or blocked
+hc read cs-flags/t1                  # print its screen
+hc keys cs-flags/t1 enter            # press keys, e.g. approve a tool
+hc ls                                # find addresses
+```
+
+Address dies with the terminal. New agent, new `tN`.
+
+## Gotchas
+
+- First Codespace for a repo may need extra permissions. Script stops
+  and prints a link. Approve in browser. Run again.
+- Copilot asks before each tool by default. Want it unattended? Pass
+  `-- --allow-all-tools`. Your call.
+- Copilot may wait ~1 min on slow MCP servers before the first prompt
+  runs.
+- Codespaces from one image can share a hostname. Don't use `hostname`
+  to tell them apart.
+- Idle Codespaces stop. Herdr shows the machine offline. Run
+  `gh herdr -n <name>` again to wake it.
+
+## Sources
+
+- Herdr machines: `hc machine add --help`
+- Herdr spaces: `space.new` in `~/.config/herdr-app/AGENTS.md`
+- Driving terminals: `hc --help`
+- Codespaces: `gh cs --help`
+- gh extensions: `gh extension --help`
