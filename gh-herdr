@@ -29,7 +29,9 @@ check_name() {
 
 codespace_for() {
   local found
-  found=$(gh cs list --json name,displayName --jq ".[] | select(.displayName == \"herdr-$1\") | .name")
+  # Callers run this inside $(...), where set -e is off: fail explicitly so a
+  # failed lookup can't read as "no codespace".
+  found=$(gh cs list --json name,displayName --jq ".[] | select(.displayName == \"herdr-$1\") | .name") || return
   [ "$(grep -c . <<<"$found")" -le 1 ] || die "several codespaces are named herdr-$1: $(tr '\n' ' ' <<<"$found")"
   echo "$found"
 }
