@@ -115,7 +115,8 @@ cmd_up() {
   # Pre-trust the folder so copilot doesn't stop on the trust prompt.
   gh cs ssh -c "$cs" -- -T "python3 - '$folder'" >/dev/null 2>&1 <<'PY' || log "couldn't pre-trust folder; copilot will ask"
 import json, os, sys, tempfile
-path = os.path.expanduser("~/.copilot/config.json")
+# Resolve symlinks (e.g. dotfiles) so the rename replaces the target, not the link.
+path = os.path.realpath(os.path.expanduser("~/.copilot/config.json"))
 header, body, mode = [], "{}", 0o600
 if os.path.exists(path):
     lines = open(path).read().splitlines()
