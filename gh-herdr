@@ -46,7 +46,8 @@ cmd_rm() {
   if [ -n "$cs" ]; then
     log "deleting codespace $cs"
     # Without --force, gh refuses when the codespace has unsaved or unpushed work.
-    gh cs delete -c "$cs" ${force[@]+"${force[@]}"} ||
+    # No stdin: in a terminal gh would ask instead, and a "y" would skip this guard.
+    gh cs delete -c "$cs" ${force[@]+"${force[@]}"} </dev/null ||
       die "kept $cs. Push your work, or re-run with --force to discard it."
   fi
   if [ -n "$(machine_target "cs-$name")" ]; then
