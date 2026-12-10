@@ -42,7 +42,8 @@ gh herdr -n flags -p "look at PR #123"  # reuse it, new agent with a first promp
 gh herdr -R owner/repo -n other         # other repo
 gh herdr -n flags -- --allow-all-tools  # args after -- go to copilot
 gh herdr ls                             # list herdr Codespaces
-gh herdr rm flags                       # drop from Herdr, delete Codespace
+gh herdr rm flags                       # delete Codespace, drop from Herdr
+gh herdr rm flags --force               # same, even with unpushed work
 ```
 
 Each run opens one more agent. Many agents can share one Codespace.

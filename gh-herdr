@@ -8,7 +8,7 @@ usage() {
 Usage:
   gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [-- copilot args...]
   gh herdr ls
-  gh herdr rm <name>
+  gh herdr rm <name> [--force]
 
 Reuses the codespace named "herdr-<name>" if it exists, otherwise creates it.
 Each run opens a new Copilot space on it; extra args after -- go to copilot
@@ -40,15 +40,20 @@ cmd_ls() {
 }
 
 cmd_rm() {
-  local name=${1:?usage: gh herdr rm <name>} cs
+  local name=${1:?usage: gh herdr rm <name> [--force]} force=() cs
+  [ "${2:-}" = --force ] && force=(--force)
   cs=$(codespace_for "$name")
+  if [ -n "$cs" ]; then
+    log "deleting codespace $cs"
+    # Without --force, gh refuses when the codespace has unsaved or unpushed work.
+    gh cs delete -c "$cs" ${force[@]+"${force[@]}"} ||
+      die "kept $cs. Push your work, or re-run with --force to discard it."
+  fi
   if [ -n "$(machine_target "cs-$name")" ]; then
     log "removing herdr machine cs-$name"
     hc machine rm "cs-$name" >/dev/null
   fi
   [ -n "$cs" ] || die "no codespace named herdr-$name"
-  log "deleting codespace $cs"
-  gh cs delete -c "$cs" --force
 }
 
 cmd_up() {
