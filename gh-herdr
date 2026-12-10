@@ -22,8 +22,16 @@ EOF
 die() { echo "gh herdr: $*" >&2; exit 1; }
 log() { echo "→ $*" >&2; }
 
+# The name ends up in a display name (48 chars max), a machine name and a jq filter.
+check_name() {
+  [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,41}$ ]] || die "name must be lowercase letters, digits and dashes, up to 42 chars"
+}
+
 codespace_for() {
-  gh cs list --json name,displayName -q ".[] | select(.displayName == \"herdr-$1\") | .name" | head -1
+  local found
+  found=$(gh cs list --json name,displayName --jq ".[] | select(.displayName == \"herdr-$1\") | .name")
+  [ "$(grep -c . <<<"$found")" -le 1 ] || die "several codespaces are named herdr-$1: $(tr '\n' ' ' <<<"$found")"
+  echo "$found"
 }
 
 machine_target() {
@@ -42,6 +50,7 @@ cmd_ls() {
 cmd_rm() {
   local name=${1:?usage: gh herdr rm <name> [--force]} force=() cs
   [ "${2:-}" = --force ] && force=(--force)
+  check_name "$name"
   cs=$(codespace_for "$name")
   if [ -n "$cs" ]; then
     log "deleting codespace $cs"
@@ -60,6 +69,7 @@ cmd_rm() {
 cmd_up() {
   local name=dotcom repo=github/github branch=master machine=xLargePremiumLinux256gb devcontainer="" prompt=""
   while [ $# -gt 0 ]; do
+    case $1 in -n|-R|-b|-m|-d|-p) [ $# -ge 2 ] || die "$1 needs a value" ;; esac
     case $1 in
       -n) name=$2; shift 2 ;;
       -R) repo=$2; shift 2 ;;
@@ -73,6 +83,7 @@ cmd_up() {
     esac
   done
   [ -z "$devcontainer" ] && [ "$repo" = github/github ] && devcontainer=.devcontainer/devcontainer.json
+  check_name "$name"
 
   local folder="/workspaces/${repo#*/}" hmachine="cs-$name" cs
   cs=$(codespace_for "$name")
@@ -82,9 +93,10 @@ cmd_up() {
     [ -n "$devcontainer" ] && args+=(--devcontainer-path "$devcontainer")
     local out
     out=$(gh cs create "${args[@]}" 2>&1) || die "$out"
-    cs=$(tail -1 <<<"$out")
-    # gh exits 0 and prints instructions when extra permissions need approval.
-    [[ $cs =~ ^herdr- ]] || die "$out"$'\n\nRe-run once you have authorized.'
+    # gh prints notices alongside the name, and exits 0 with instructions when
+    # extra permissions need approval, so look the codespace up instead.
+    cs=$(codespace_for "$name")
+    [ -n "$cs" ] || die "$out"$'\n\nRe-run once you have authorized.'
   else
     log "reusing codespace $cs"
   fi
