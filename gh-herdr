@@ -55,23 +55,26 @@ for m in json.load(sys.stdin)["machines"]:
 # those files there, but never writes through a symlink (e.g. dotfiles) and
 # never deletes anything.
 sync_config() {
-  local cs=$1 src=${COPILOT_HOME:-$HOME/.copilot} links p picked paths=()
+  local cs=$1 src=${COPILOT_HOME:-$HOME/.copilot} links link p picked paths=() skip=()
+  # Every symlink there at any depth, e.g. a dotfiles-managed skills/foo.
   links=$(gh cs ssh -c "$cs" -- -T '[ -L ~/.copilot ] && echo .; mkdir -p ~/.copilot && cd ~/.copilot &&
-    for p in '"${SYNC_PATHS[*]}"' settings.json; do [ -L "$p" ] && echo "$p"; done; true') || return 1
+    find '"${SYNC_PATHS[*]}"' settings.json -type l 2>/dev/null; true') || return 1
   if grep -qxF . <<<"$links"; then log "~/.copilot is a symlink on the codespace; not syncing"; return; fi
-  for p in "${SYNC_PATHS[@]}"; do
-    [ -e "$src/$p" ] || continue
-    if grep -qx "$p" <<<"$links"; then log "skipping $p: a symlink on the codespace"; continue; fi
-    paths+=("$p")
-  done
+  while IFS= read -r link; do
+    [ -n "$link" ] || continue
+    log "skipping $link: a symlink on the codespace"
+    skip+=(--exclude "$link")
+  done <<<"$links"
+  for p in "${SYNC_PATHS[@]}"; do [ -e "$src/$p" ] && paths+=("$p"); done
   if [ ${#paths[@]} -gt 0 ]; then
     # -h copies what symlinks point at: local link targets mean nothing there.
-    COPYFILE_DISABLE=1 tar -h --no-xattrs --exclude .DS_Store -C "$src" -cf - "${paths[@]}" |
+    # Excluding a link also leaves everything under it alone.
+    COPYFILE_DISABLE=1 tar -h --no-xattrs --exclude .DS_Store ${skip[@]+"${skip[@]}"} -C "$src" -cf - "${paths[@]}" |
       gh cs ssh -c "$cs" -- -T 'tar -C ~/.copilot -xf -' || return 1
     log "synced ${paths[*]}"
   fi
 
-  grep -qx settings.json <<<"$links" && { log "skipping settings.json: a symlink on the codespace"; return; }
+  grep -qxF settings.json <<<"$links" && return
   picked=$(python3 - "$src/settings.json" "$SYNC_SETTINGS" <<'PY'
 import base64, json, os, sys
 path, keys = sys.argv[1], json.loads(sys.argv[2])
