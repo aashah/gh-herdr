@@ -11,9 +11,9 @@ What it does:
 
 1. Find Codespace `herdr-<name>`. Make it if missing.
 2. Wait for SSH. SSH also wakes a stopped Codespace.
-3. Copy your Copilot instructions, skills, prompts, agents, and the
+3. With `--sync`, copy your Copilot instructions, skills, prompts, agents, and the
    `subagents` and `remoteExport` settings into `~/.copilot` there.
-   Skips anything there that is a symlink (dotfiles). `--no-sync` skips this.
+   Skips symlinks on the Codespace. Sync is off by default.
 4. Trust the repo folder in Copilot on the Codespace. No trust prompt.
 5. Add the Codespace to Herdr as machine `cs-<name>`. Skip if there.
 6. Open a new Herdr space there running `copilot`.
@@ -44,7 +44,7 @@ gh herdr -n flags -b my-branch          # Codespace "flags" on a branch
 gh herdr -n flags -p "look at PR #123"  # reuse it, new agent with a first prompt
 gh herdr -R owner/repo -n other         # other repo
 gh herdr -n flags -- --allow-all-tools  # args after -- go to copilot
-gh herdr -n flags --no-sync             # leave ~/.copilot there alone
+gh herdr -n flags --sync                # copy local Copilot config to the Codespace
 gh herdr ls                             # list herdr Codespaces
 gh herdr rm flags                       # delete Codespace, drop from Herdr
 gh herdr rm flags --force               # same, even with unpushed work

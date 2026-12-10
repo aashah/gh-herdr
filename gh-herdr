@@ -6,7 +6,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [--no-sync] [-- copilot args...]
+  gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [--sync] [-- copilot args...]
   gh herdr ls
   gh herdr rm <name> [--force]
 
@@ -14,8 +14,8 @@ Reuses the codespace named "herdr-<name>" if it exists, otherwise creates it.
 Each run opens a new Copilot space on it; extra args after -- go to copilot
 (e.g. -- --allow-all-tools).
 
-Copies your Copilot instructions, skills, prompts, agents and a few settings
-to the codespace on each run; --no-sync skips that.
+Pass --sync to copy your Copilot instructions, skills, prompts, agents and a
+few settings to the codespace. Sync is off by default.
 
 Defaults: -n dotcom -R github/github -b master -m xLargePremiumLinux256gb
           -d .devcontainer/devcontainer.json (github/github only)
@@ -130,7 +130,7 @@ cmd_rm() {
 }
 
 cmd_up() {
-  local name=dotcom repo=github/github branch=master machine=xLargePremiumLinux256gb devcontainer="" prompt="" sync=1
+  local name=dotcom repo=github/github branch=master machine=xLargePremiumLinux256gb devcontainer="" prompt="" sync=""
   while [ $# -gt 0 ]; do
     case $1 in -n|-R|-b|-m|-d|-p) [ $# -ge 2 ] || die "$1 needs a value" ;; esac
     case $1 in
@@ -140,7 +140,7 @@ cmd_up() {
       -m) machine=$2; shift 2 ;;
       -d) devcontainer=$2; shift 2 ;;
       -p) prompt=$2; shift 2 ;;
-      --no-sync) sync=""; shift ;;
+      --sync) sync=1; shift ;;
       -h|--help) usage; exit 0 ;;
       --) shift; break ;;
       *) usage >&2; exit 2 ;;
