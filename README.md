@@ -26,6 +26,8 @@ New Codespace: ~3-4 min. Reused one: ~10 sec.
 - `gh`, logged in, with Codespaces access.
 - Herdr app running. `hc` and `herdr-app` on `PATH`.
 - `python3` locally and in the Codespace image.
+- `copilot` in the Codespace image, e.g. the `copilot-cli` devcontainer
+  feature (`ghcr.io/devcontainers/features/copilot-cli:1`).
 
 ## Install
 
