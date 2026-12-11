@@ -48,6 +48,7 @@ gh herdr -R owner/repo -n other         # other repo
 gh herdr -n flags -- --allow-all-tools  # args after -- go to copilot
 gh herdr -n flags --sync                # copy local Copilot config to the Codespace
 gh herdr ls                             # list herdr Codespaces
+gh herdr stop flags                     # stop Codespace, keep it
 gh herdr rm flags                       # delete Codespace, drop from Herdr
 gh herdr rm flags --force               # same, even with unpushed work
 ```
@@ -82,8 +83,8 @@ Address dies with the terminal. New agent, new `tN`.
   runs.
 - Codespaces from one image can share a hostname. Don't use `hostname`
   to tell them apart.
-- Idle Codespaces stop. Herdr shows the machine offline. Run
-  `gh herdr -n <name>` again to wake it.
+- Idle Codespaces stop. Herdr shows the machine offline and does not wake
+  it. Run `gh herdr -n <name>` again to wake it.
 
 ## Sources
 
