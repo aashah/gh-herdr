@@ -23,6 +23,8 @@ few settings to the codespace. Sync is off by default.
 
 Defaults: -n dotcom -R github/github -b master -m xLargePremiumLinux256gb
           -d .devcontainer/devcontainer.json (github/github only)
+With another -R: the name is the repo's, the branch is its default branch, and the
+machine is the smallest one with a ready prebuild.
 EOF
 }
 
@@ -53,6 +55,16 @@ import json, sys
 for m in json.load(sys.stdin)["machines"]:
     if m["name"] == sys.argv[1]:
         print(m["target"], m["state"])' "$1"
+}
+
+# The smallest machine type with a ready prebuild, so the codespace starts fast.
+prebuilt_machine() {
+  local found
+  found=$(gh api "repos/$1/codespaces/machines?ref=$2" \
+    --jq '[.machines[] | select(.prebuild_availability == "ready")] | min_by(.cpus) | .name // empty') ||
+    die "couldn't list machine types for $1@$2"
+  [ -n "$found" ] || die "no machine type has a ready prebuild for $1@$2; pass -m"
+  echo "$found"
 }
 
 # Copy local Copilot config into ~/.copilot on the codespace. Overwrites
@@ -153,7 +165,7 @@ cmd_rm() {
 }
 
 cmd_up() {
-  local name=dotcom repo=github/github branch=master machine=xLargePremiumLinux256gb devcontainer="" prompt="" sync=""
+  local name="" repo=github/github branch="" machine="" devcontainer="" prompt="" sync=""
   while [ $# -gt 0 ]; do
     case $1 in -n|-R|-b|-m|-d|-p) [ $# -ge 2 ] || die "$1 needs a value" ;; esac
     case $1 in
@@ -169,13 +181,24 @@ cmd_up() {
       *) usage >&2; exit 2 ;;
     esac
   done
-  [ -z "$devcontainer" ] && [ "$repo" = github/github ] && devcontainer=.devcontainer/devcontainer.json
+  # github/github has its own defaults. Any other repo would be named "dotcom" and asked
+  # for a branch it may not have, so its name comes from the repo. Its default branch
+  # and a prebuilt machine are looked up below, only when a codespace is created.
+  if [ "$repo" = github/github ]; then
+    name=${name:-dotcom} branch=${branch:-master} machine=${machine:-xLargePremiumLinux256gb}
+    devcontainer=${devcontainer:-.devcontainer/devcontainer.json}
+  fi
+  [ -n "$name" ] || name=$(tr 'A-Z._' 'a-z--' <<<"${repo#*/}" | cut -c1-42)
   check_name "$name"
 
   local folder="/workspaces/${repo#*/}" hmachine="cs-$name" cs
   cs=$(codespace_for "$name")
   if [ -z "$cs" ]; then
-    log "creating codespace herdr-$name ($repo@$branch, $machine)"
+    [ -n "$branch" ] || branch=$(gh repo view "$repo" --json defaultBranchRef -q .defaultBranchRef.name) ||
+      die "couldn't find the default branch of $repo"
+    local prebuilt=""
+    [ -n "$machine" ] || { machine=$(prebuilt_machine "$repo" "$branch"); prebuilt=", prebuilt"; }
+    log "creating codespace herdr-$name ($repo@$branch, $machine$prebuilt)"
     local args=(-R "$repo" -b "$branch" -m "$machine" --display-name "herdr-$name")
     [ -n "$devcontainer" ] && args+=(--devcontainer-path "$devcontainer")
     local out

@@ -44,6 +44,7 @@ Repo is private. Need read access.
 gh herdr                                # default Codespace
 gh herdr -n flags -b my-branch          # Codespace "flags" on a branch
 gh herdr -n flags -p "look at PR #123"  # reuse it, new agent with a first prompt
+gh herdr -R owner/repo                  # other repo, its default branch
 gh herdr -R owner/repo -n other         # other repo
 gh herdr -n flags -- --allow-all-tools  # args after -- go to copilot
 gh herdr -n flags --sync                # copy local Copilot config to the Codespace
@@ -56,7 +57,9 @@ gh herdr rm flags --force               # same, even with unpushed work
 Each run opens one more agent. Many agents can share one Codespace.
 
 Defaults are `github/github`, `master`, `xLargePremiumLinux256gb`.
-Pass `-R`, `-b`, `-m`, `-d` to change. Or fork and edit top of
+With another `-R`, the name is the repo's name, the branch is its default
+branch, and the machine is the smallest one with a ready prebuild.
+Pass `-n`, `-R`, `-b`, `-m`, `-d` to change. Or fork and edit top of
 `cmd_up`.
 
 ## Drive an agent from elsewhere
