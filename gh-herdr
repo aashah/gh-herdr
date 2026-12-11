@@ -8,11 +8,15 @@ usage() {
 Usage:
   gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [--sync] [-- copilot args...]
   gh herdr ls
+  gh herdr stop <name>
   gh herdr rm <name> [--force]
 
 Reuses the codespace named "herdr-<name>" if it exists, otherwise creates it.
 Each run opens a new Copilot space on it; extra args after -- go to copilot
 (e.g. -- --allow-all-tools).
+
+Herdr only reaches a codespace that is already running, so a stopped one (stop,
+or the idle timeout) stays stopped until you run gh herdr -n <name> again.
 
 Pass --sync to copy your Copilot instructions, skills, prompts, agents and a
 few settings to the codespace. Sync is off by default.
@@ -110,6 +114,25 @@ cmd_ls() {
     -q '.[] | select(.displayName | startswith("herdr-")) | "\(.displayName | ltrimstr("herdr-"))\t\(.state)\t\(.gitStatus.ref)\t\(.name)"'
 }
 
+cmd_stop() {
+  local name=${1:?usage: gh herdr stop <name>} cs
+  check_name "$name"
+  cs=$(codespace_for "$name")
+  [ -n "$cs" ] || die "no codespace named herdr-$name"
+  log "stopping codespace $cs"
+  gh cs stop -c "$cs"
+}
+
+# How Herdr reaches the codespace; it appends the command to run there. gh cs ssh
+# starts a stopped codespace, so Herdr's retries would undo a stop or an idle
+# timeout. Only cmd_up starts one.
+cmd_ssh() {
+  local cs=${1:?usage: gh herdr ssh <codespace> <command>}
+  shift
+  [ "$(gh cs view -c "$cs" --json state -q .state 2>/dev/null)" = Available ] || die "$cs isn't running"
+  exec gh cs ssh -c "$cs" -- -T "$@"
+}
+
 cmd_rm() {
   local name=${1:?usage: gh herdr rm <name> [--force]} force=() cs
   [ "${2:-}" = --force ] && force=(--force)
@@ -202,10 +225,10 @@ if sys.argv[1] not in cfg.setdefault("trustedFolders", []):
     os.replace(tmp, path)
 PY
 
-  local via="gh cs ssh -c $cs -- -T" current
+  local via="gh herdr ssh $cs" current
   current=$(machine_target "$hmachine")
   if [ -n "$current" ] && [ "${current% *}" != "$via" ]; then
-    log "codespace changed; re-registering $hmachine"
+    log "codespace or connection changed; re-registering $hmachine"
     hc machine rm "$hmachine" >/dev/null
     current=""
   fi
@@ -235,6 +258,8 @@ PY
 
 case ${1:-} in
   ls) shift; cmd_ls "$@" ;;
+  stop) shift; cmd_stop "$@" ;;
+  ssh) shift; cmd_ssh "$@" ;;
   rm) shift; cmd_rm "$@" ;;
   *) cmd_up "$@" ;;
 esac
