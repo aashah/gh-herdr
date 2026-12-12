@@ -79,7 +79,8 @@ sync_config() {
   while IFS= read -r link; do
     [ -n "$link" ] || continue
     log "skipping $link: a symlink on the codespace"
-    skip+=(--exclude "$link")
+    # tar reads excludes as globs: escape them so [team].md means itself.
+    skip+=(--exclude "$(printf '%s' "$link" | sed 's/[][*?\\]/\\&/g')")
   done <<<"$links"
   for p in "${SYNC_PATHS[@]}"; do [ -e "$src/$p" ] && paths+=("$p"); done
   if [ ${#paths[@]} -gt 0 ]; then
@@ -106,8 +107,8 @@ new = json.loads(base64.b64decode(sys.argv[1]))
 path = os.path.expanduser("~/.copilot/settings.json")
 cur, mode = {}, 0o600
 if os.path.exists(path):
-    text = open(path).read()  # unreadable or invalid: fail and leave it alone
-    cur = json.loads(text) if text.strip() else {}
+    # Unreadable, invalid or empty (maybe mid-write): fail and leave it alone.
+    cur = json.loads(open(path).read())
     mode = os.stat(path).st_mode & 0o777
 if all(cur.get(k) == v for k, v in new.items()):
     sys.exit()
