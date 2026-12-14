@@ -25,6 +25,7 @@ New Codespace: ~3-4 min. Reused one: ~10 sec.
 
 - `gh`, logged in, with Codespaces access.
 - Herdr app running. `hc` and `herdr-app` on `PATH`.
+  Or, with `--ui tui`, the [Herdr TUI](https://herdr.dev/tui/) (`herdr` on `PATH`).
 - `python3` locally and in the Codespace image.
 - `copilot` in the Codespace image, e.g. the `copilot-cli` devcontainer
   feature (`ghcr.io/devcontainers/features/copilot-cli:1`).
@@ -48,6 +49,7 @@ gh herdr -R owner/repo                  # other repo, its default branch
 gh herdr -R owner/repo -n other         # other repo
 gh herdr -n flags -- --allow-all-tools  # args after -- go to copilot
 gh herdr -n flags --sync                # copy local Copilot config to the Codespace
+gh herdr -n flags --ui tui              # use the Herdr TUI instead of the app
 gh herdr ls                             # list herdr Codespaces
 gh herdr stop flags                     # stop Codespace, keep it
 gh herdr rm flags                       # delete Codespace, drop from Herdr
@@ -76,6 +78,28 @@ hc ls                                # find addresses
 
 Address dies with the terminal. New agent, new `tN`.
 
+## Herdr TUI
+
+With `--ui tui`, the Codespace is a TUI machine `cs-<name>` and each run opens
+a workspace there with a Copilot agent named like `flags-1`. It prints the
+machine and agent, e.g. `cs-flags flags-1`.
+
+The TUI reaches machines through OpenSSH only, so gh herdr writes an alias
+`gh-herdr-<name>` to `~/.config/gh-herdr/ssh/<name>.conf`. Add this line to
+the top of `~/.ssh/config` once. The first run tells you if it's missing.
+
+```sshconfig
+Include ~/.config/gh-herdr/ssh/*.conf
+```
+
+The first run asks before installing Herdr in the Codespace. Then:
+
+```bash
+herdr --machine cs-flags agent prompt flags-1 "run the tests" --wait
+herdr --machine cs-flags agent read flags-1
+herdr --machine cs-flags agent list   # find agents
+```
+
 ## Gotchas
 
 - First Codespace for a repo may need extra permissions. Script stops
@@ -92,6 +116,7 @@ Address dies with the terminal. New agent, new `tN`.
 ## Sources
 
 - Herdr machines: `hc machine add --help`
+- Herdr TUI machines: `herdr machine add --help`, `herdr agent`
 - Herdr spaces: `space.new` in `~/.config/herdr-app/AGENTS.md`
 - Driving terminals: `hc --help`
 - Codespaces: `gh cs --help`

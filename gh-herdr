@@ -6,7 +6,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [--sync] [-- copilot args...]
+  gh herdr [-n name] [-R repo] [-b branch] [-m machine-type] [-d devcontainer] [-p prompt] [--sync] [--ui app|tui] [-- copilot args...]
   gh herdr ls
   gh herdr stop <name>
   gh herdr rm <name> [--force]
@@ -20,6 +20,10 @@ or the idle timeout) stays stopped until you run gh herdr -n <name> again.
 
 Pass --sync to copy your Copilot instructions, skills, prompts, agents and a
 few settings to the codespace. Sync is off by default.
+
+Pass --ui tui to use the Herdr TUI (`herdr`) instead of the Herdr app (`hc`,
+`herdr-app`). The codespace becomes a TUI machine reached through an SSH alias
+in ~/.config/gh-herdr/ssh, which your ~/.ssh/config must Include once.
 
 Defaults: -n dotcom -R github/github -b master -m xLargePremiumLinux256gb
           -d .devcontainer/devcontainer.json (github/github only)
@@ -55,6 +59,27 @@ import json, sys
 for m in json.load(sys.stdin)["machines"]:
     if m["name"] == sys.argv[1]:
         print(m["target"], m["state"])' "$1"
+}
+
+# The Herdr TUI reaches a machine only through an OpenSSH target, so each
+# codespace gets a Host alias whose ProxyCommand is `gh herdr proxy <name>`.
+SSH_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/gh-herdr/ssh
+ssh_alias() { echo "gh-herdr-$1"; }
+
+# "<id> <target>" of the TUI machine with this label.
+tui_machine() {
+  herdr machine list --json | python3 -c '
+import json, sys
+for m in json.load(sys.stdin):
+    if m["label"] == sys.argv[1]:
+        print(m["id"], m["target"])' "$1"
+}
+
+tui_status() {
+  herdr machine status "$1" --json 2>/dev/null | python3 -c '
+import json, sys
+rows = json.load(sys.stdin)
+print((rows[0] if isinstance(rows, list) else rows).get("status", ""))' 2>/dev/null || true
 }
 
 # The smallest machine type with a ready prebuild, so the codespace starts fast.
@@ -145,6 +170,19 @@ cmd_ssh() {
   exec gh cs ssh -c "$cs" -- -T "$@"
 }
 
+# ProxyCommand of the TUI's SSH alias. Like cmd_ssh, it never wakes a stopped
+# codespace, so the TUI's reconnects don't undo a stop or an idle timeout. The
+# codespace is looked up by name, so the alias survives a rebuilt codespace.
+cmd_proxy() {
+  local name=${1:?usage: gh herdr proxy <name>} cs
+  check_name "$name"
+  cs=$(codespace_for "$name")
+  [ -n "$cs" ] || die "no codespace named herdr-$name"
+  [ "$(gh cs view -c "$cs" --json state -q .state 2>/dev/null)" = Available ] || die "$cs isn't running"
+  # The key gh cs ssh --config uses; --stdio makes it if missing.
+  exec gh cs ssh -c "$cs" --stdio -- -i "$HOME/.ssh/codespaces.auto"
+}
+
 cmd_rm() {
   local name=${1:?usage: gh herdr rm <name> [--force]} force=() cs
   [ "${2:-}" = --force ] && force=(--force)
@@ -157,17 +195,107 @@ cmd_rm() {
     gh cs delete -c "$cs" ${force[@]+"${force[@]}"} </dev/null ||
       die "kept $cs. Push your work, or re-run with --force to discard it."
   fi
-  if [ -n "$(machine_target "cs-$name")" ]; then
+  if command -v hc >/dev/null && [ -n "$(machine_target "cs-$name")" ]; then
     log "removing herdr machine cs-$name"
     hc machine rm "cs-$name" >/dev/null
   fi
+  local tui
+  if command -v herdr >/dev/null && tui=$(tui_machine "cs-$name") && [ -n "$tui" ]; then
+    log "removing herdr TUI machine cs-$name"
+    herdr machine remove "${tui%% *}" >/dev/null
+  fi
+  rm -f "$SSH_DIR/$name.conf"
   [ -n "$cs" ] || die "no codespace named herdr-$name"
 }
 
+# Register the codespace as a Herdr TUI machine and start copilot in a new
+# workspace there. The rest of cmd_up is shared with the app.
+open_tui() {
+  local cs=$1 name=$2 folder=$3 hmachine=$4 alias conf user current out pane agent args=()
+  shift 4
+  [ $# -gt 0 ] && args=(-- "$@")
+  alias=$(ssh_alias "$name") conf="$SSH_DIR/$name.conf"
+
+  user=$(gh cs ssh -c "$cs" -- -T 'id -un' | tr -d '[:space:]') && [ -n "$user" ] ||
+    die "couldn't find the ssh user of $cs"
+  mkdir -p "$SSH_DIR"
+  cat >"$conf" <<EOF
+# Written by gh herdr for codespace herdr-$name.
+Host $alias
+  User $user
+  ProxyCommand "$(command -v gh)" herdr proxy $name
+  IdentityFile ~/.ssh/codespaces.auto
+  StrictHostKeyChecking no
+  UserKnownHostsFile /dev/null
+  LogLevel ERROR
+EOF
+  ssh -G "$alias" 2>/dev/null | grep -q '^proxycommand .*herdr proxy' ||
+    die "herdr reaches $cs through ssh. Add this line to the top of ~/.ssh/config, then run again:
+  Include $SSH_DIR/*.conf"
+
+  # Herdr starts non-login shells on Linux, but Codespaces sets GITHUB_TOKEN and
+  # secrets only in login shells: without this, copilot there asks to log in.
+  gh cs ssh -c "$cs" -- -T "python3 -" <<'PY' || log "couldn't make herdr there use login shells; copilot may ask to log in"
+import os, re, tempfile
+path = os.path.expanduser("~/.config/herdr/config.toml")
+text = open(path).read() if os.path.exists(path) else ""
+if not re.search(r"^\s*shell_mode\s*=", text, re.M):
+    setting = 'shell_mode = "login"'
+    table = re.search(r"^\[terminal\][ \t]*$", text, re.M)
+    if table:
+        text = text[:table.end()] + "\n" + setting + text[table.end():]
+    else:
+        text += ("\n" if text and not text.endswith("\n") else "") + "\n[terminal]\n" + setting + "\n"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config.toml.")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+PY
+
+  current=$(tui_machine "$hmachine") || die "couldn't list herdr machines"
+  # A machine whose codespace stopped has no server; adding it again starts one.
+  if [ -n "$current" ] && { [ "${current#* }" != "$alias" ] || [ "$(tui_status "$hmachine")" != reachable ]; }; then
+    log "re-registering herdr TUI machine $hmachine"
+    herdr machine remove "${current%% *}" >/dev/null
+    current=""
+  fi
+  if [ -z "$current" ]; then
+    log "registering herdr TUI machine $hmachine"
+    # Keeps the terminal: herdr asks before installing itself in the codespace.
+    herdr machine add "$alias" --label "$hmachine" --remote-session default >&2 ||
+      die "herdr couldn't set up $hmachine"
+  fi
+  # Picks up shell_mode when the server was already running.
+  herdr --machine "$hmachine" server reload-config >/dev/null 2>&1 || log "couldn't reload herdr's config on $hmachine"
+
+  out=$(herdr --machine "$hmachine" workspace create --cwd "$folder" --label "$name" --no-focus) ||
+    die "couldn't open a workspace on $hmachine"
+  pane=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' <<<"$out") ||
+    die "unexpected reply from herdr: $out"
+  # Agent names start with a letter, fit in 32 chars and are unique per machine.
+  agent=$(herdr --machine "$hmachine" agent list | python3 -c '
+import json, re, sys
+base = sys.argv[1] if re.match("[a-z]", sys.argv[1]) else "cs-" + sys.argv[1]
+base = base[:28]
+taken = {a.get("name") for a in json.load(sys.stdin)["result"]["agents"]}
+n = 1
+while f"{base}-{n}" in taken:
+    n += 1
+print(f"{base}-{n}")' "$name") || die "couldn't list agents on $hmachine"
+
+  log "opening copilot in $folder as $agent"
+  # Copilot may wait on slow MCP servers before it is ready.
+  herdr --machine "$hmachine" agent start "$agent" --kind copilot --pane "$pane" --timeout 120000 \
+    ${args[@]+"${args[@]}"} >/dev/null || die "copilot didn't start in $pane on $hmachine"
+  log "prompt it with: herdr --machine $hmachine agent prompt $agent \"...\""
+  echo "$hmachine $agent"
+}
+
 cmd_up() {
-  local name="" repo=github/github branch="" machine="" devcontainer="" prompt="" sync=""
+  local name="" repo=github/github branch="" machine="" devcontainer="" prompt="" sync="" ui=app
   while [ $# -gt 0 ]; do
-    case $1 in -n|-R|-b|-m|-d|-p) [ $# -ge 2 ] || die "$1 needs a value" ;; esac
+    case $1 in -n|-R|-b|-m|-d|-p|--ui) [ $# -ge 2 ] || die "$1 needs a value" ;; esac
     case $1 in
       -n) name=$2; shift 2 ;;
       -R) repo=$2; shift 2 ;;
@@ -176,11 +304,17 @@ cmd_up() {
       -d) devcontainer=$2; shift 2 ;;
       -p) prompt=$2; shift 2 ;;
       --sync) sync=1; shift ;;
+      --ui) ui=$2; shift 2 ;;
       -h|--help) usage; exit 0 ;;
       --) shift; break ;;
       *) usage >&2; exit 2 ;;
     esac
   done
+  case $ui in
+    app) ;;
+    tui) command -v herdr >/dev/null || die "--ui tui needs herdr on PATH" ;;
+    *) die "--ui must be app or tui" ;;
+  esac
   # github/github has its own defaults. Any other repo would be named "dotcom" and asked
   # for a branch it may not have, so its name comes from the repo. Its default branch
   # and a prebuilt machine are looked up below, only when a codespace is created.
@@ -258,6 +392,11 @@ if sys.argv[1] not in cfg.setdefault("trustedFolders", []):
     os.replace(tmp, path)
 PY
 
+  if [ "$ui" = tui ]; then
+    open_tui "$cs" "$name" "$folder" "$hmachine" "$@" ${prompt:+-i "$prompt"}
+    return
+  fi
+
   local via="gh herdr ssh $cs" current
   current=$(machine_target "$hmachine")
   if [ -n "$current" ] && [ "${current% *}" != "$via" ]; then
@@ -293,6 +432,7 @@ case ${1:-} in
   ls) shift; cmd_ls "$@" ;;
   stop) shift; cmd_stop "$@" ;;
   ssh) shift; cmd_ssh "$@" ;;
+  proxy) shift; cmd_proxy "$@" ;;
   rm) shift; cmd_rm "$@" ;;
   *) cmd_up "$@" ;;
 esac
